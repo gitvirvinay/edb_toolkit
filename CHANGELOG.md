@@ -2,6 +2,13 @@
 
 What changed in edb_toolkit, newest first. Updated together with every change.
 
+## Unreleased (planned v3.3.1)
+
+**Fix: a cluster built by `epas-base-build-db.sh` did not start.** The `05-compatibility.conf` template wrote `edb_dynatune = on`, but the setting
+takes a number from 0 to 100, so the server refused to start. The template now writes `edb_dynatune = 0` (dynamic tuning off; memory is exactly what
+`02-memory.conf` sets) with a comment saying what the numbers mean. Clusters already built keep their own `conf.d/05-compatibility.conf` (never
+overwritten): change the line there by hand. Found while rehearsing the EPAS 15 to 17 upgrade on DEV.
+
 ## Unreleased (planned v3.3.0)
 
 **SSL bundle: the private key now goes last.** Certificates first (leaf, intermediates, root), then the encrypted key. Bundles with the key first
