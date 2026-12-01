@@ -422,7 +422,9 @@ stage_template "05-compatibility.conf" <<'EOF'
 edb_redwood_strings = on
 edb_redwood_date = on
 edb_redwood_greatest_least = on
-edb_dynatune = on
+# edb_dynatune is a NUMBER from 0 to 100 (0 = off, 67-100 = most of the host for the database), not on/off:
+# 'on' stops the server from starting. 0 keeps memory exactly as 02-memory.conf sets it.
+edb_dynatune = 0
 edb_dynatune_profile = oltp
 search_path = '"$user", public, sys, dbo'
 standard_conforming_strings = on
