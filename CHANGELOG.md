@@ -2,6 +2,21 @@
 
 What changed in edb_toolkit, newest first. Updated together with every change.
 
+## Unreleased (planned v3.4.0)
+
+**EFM: `efm-setup.sh` now writes the PROD settings.** Until now it set only addresses, ports, database and VIP, and left the rest at the package
+template. It now also writes (see `modules/05-efm/README.md`, "PROD settings", and the new block in `conf/site.env.example`):
+
+- always: `encrypt.agent.messages=true`, `auto.failover`, `notification.level=WARNING`, `stop.isolated.primary=true`, `stop.failed.primary=true`,
+  `primary.shutdown.as.failure=false`, and on non-witness nodes `promotable`, `minimum.standbys` (and `check.vip.before.promotion=true` with a VIP);
+- when set in the config: `jdbc.sslmode`, `from.email`, `application.name`, `primary.health.check.port`, the `script.*` hooks, and any other
+  property through `EFM_EXTRA_PROPERTIES`.
+
+Values are checked before anything is built (true/false, SSL mode, notification level, ports, absolute hook paths). **Upgrade note:**
+`encrypt.agent.messages=true` must be the same on every agent, so run `efm-setup.sh` on all nodes before restarting any agent of an existing cluster.
+Not changed: the default `EFM_VERSION=5.3`. The sudoers whitelist (`conf/sudoers.d/epas-automation`) names `edb-efm-5.3`, so moving to 5.5 or 5.6
+needs the whitelist changed by the sysadmin first. 53 new checks in `tests/efm-setup-unit.sh`.
+
 ## Unreleased (planned v3.3.1)
 
 **Fix: a cluster built by `epas-base-build-db.sh` did not start.** The `05-compatibility.conf` template wrote `edb_dynatune = on`, but the setting

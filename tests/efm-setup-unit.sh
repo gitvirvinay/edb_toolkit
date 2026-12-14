@@ -99,6 +99,69 @@ has "witness binds the witness address"             "bind.address=10.0.0.3:7800"
 has "witness: is.witness=true"                      "is.witness=true" "$(cat "$STG/efm.properties")"
 hasnt "witness: no database settings"               "db.bin=" "$(cat "$STG/efm.properties")"
 
+echo "== PROD settings: defaults, then values from the config"
+out=$(run --role primary); P="$(cat "$STG/efm.properties")"
+has "default: agent messages encrypted"             "encrypt.agent.messages=true" "$P"
+has "default: auto failover on"                     "auto.failover=true" "$P"
+has "default: notification level WARNING"           "notification.level=WARNING" "$P"
+has "default: isolated primary is stopped"          "stop.isolated.primary=true" "$P"
+has "default: failed primary is stopped"            "stop.failed.primary=true" "$P"
+has "default: a clean agent shutdown is no failure" "primary.shutdown.as.failure=false" "$P"
+has "default: promotable"                           "promotable=true" "$P"
+has "default: minimum.standbys 0"                   "minimum.standbys=0" "$P"
+hasnt "SSL mode untouched when empty"               "jdbc.sslmode" "$P"
+has "empty SSL mode is warned about"                "EFM_JDBC_SSLMODE is empty" "$out"
+hasnt "no hooks unless configured"                  "script.fence" "$P"
+HOOK="$T/hook.sh"; printf '#!/bin/sh\nexit 0\n' > "$HOOK"; chmod +x "$HOOK"
+cp "$T/site.env" "$T/site.env.orig"
+cat >> "$T/site.env" <<EOF
+EFM_JDBC_SSLMODE=verify-full
+EFM_MINIMUM_STANDBYS=1
+EFM_PROMOTABLE=false
+EFM_FROM_EMAIL=efm@example.com
+EFM_APPLICATION_NAME=node1
+EFM_PRIMARY_HEALTH_CHECK_PORT=7810
+EFM_SCRIPT_FENCE="$HOOK %p"
+EFM_SCRIPT_POST_PROMOTION="$HOOK %f"
+EFM_SCRIPT_NOTIFICATION="$HOOK"
+EFM_EXTRA_PROPERTIES="syslog.enabled=true priority.standbys=10.0.0.2"
+VIP_ADDRESS=10.0.0.100
+EOF
+out=$(run --role primary); rc=$?; P="$(cat "$STG/efm.properties")"
+eq  "configured values: exit code 0"                "0" "$rc"
+has "jdbc.sslmode from the config"                  "jdbc.sslmode=verify-full" "$P"
+has "minimum.standbys from the config"              "minimum.standbys=1" "$P"
+has "promotable from the config"                    "promotable=false" "$P"
+has "from.email from the config"                    "from.email=efm@example.com" "$P"
+has "application.name from the config"              "application.name=node1" "$P"
+has "health check port from the config"             "primary.health.check.port=7810" "$P"
+has "fence hook keeps its argument"                 "script.fence=$HOOK %p" "$P"
+has "post-promotion hook"                           "script.post.promotion=$HOOK %f" "$P"
+has "notification script"                           "script.notification=$HOOK" "$P"
+has "extra property 1"                              "syslog.enabled=true" "$P"
+has "extra property 2"                              "priority.standbys=10.0.0.2" "$P"
+has "VIP: promotion checks the VIP first"           "check.vip.before.promotion=true" "$P"
+hasnt "SSL warning gone once it is set"             "EFM_JDBC_SSLMODE is empty" "$out"
+out=$(run --role witness); P="$(cat "$STG/efm.properties")"
+has "witness: agent messages encrypted too"         "encrypt.agent.messages=true" "$P"
+has "witness: SSL mode too"                         "jdbc.sslmode=verify-full" "$P"
+has "witness: notification script too"              "script.notification=$HOOK" "$P"
+hasnt "witness: no promotable"                      "promotable=" "$P"
+hasnt "witness: no minimum.standbys"                "minimum.standbys" "$P"
+hasnt "witness: no fence hook"                      "script.fence" "$P"
+hasnt "witness: no VIP check"                       "check.vip.before.promotion" "$P"
+cp "$T/site.env.orig" "$T/site.env"
+
+echo "== PROD settings: bad values stop the script"
+for bad_cfg in "EFM_AUTO_FAILOVER=maybe" "EFM_JDBC_SSLMODE=on" "EFM_NOTIFICATION_LEVEL=LOUD" "EFM_MINIMUM_STANDBYS=-1" \
+               "EFM_PRIMARY_HEALTH_CHECK_PORT=7800" "EFM_SCRIPT_FENCE=relative.sh" "EFM_EXTRA_PROPERTIES=novalue"; do
+    out=$(env "$bad_cfg" bash -c "run() { env -u TOOLKIT_LOG_FILE PATH=\"$T/bin:\$PATH\" EFM_CONF_DIR=\"$T/conf\" EFM_BIN=\"$T/efm\" EFM_PKG_UNIT=\"$T/efm.service\" bash \"$ROOT/modules/05-efm/efm-setup.sh\" --env \"$T/site.env\" --yes \"\$@\" </dev/null 2>&1; }; run --role primary"); rc=$?
+    eq "${bad_cfg%%=*}: exit code 1"                "1" "$rc"
+done
+out=$(EFM_SCRIPT_FENCE="$T/not-there.sh" run --role primary); rc=$?
+eq  "missing hook program: only a warning"          "0" "$rc"
+has "says the hook is not executable"               "is not executable on this node" "$out"
+
 echo "== a second cluster gets its own unit file"
 out=$(EFM_BIND_PORT=7801 EFM_ADMIN_PORT=7810 run --role primary --cluster pay); rc=$?
 eq  "exit code 0"                                   "0" "$rc"

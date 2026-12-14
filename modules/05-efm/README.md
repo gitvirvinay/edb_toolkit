@@ -39,5 +39,29 @@ What it builds (EDB's documented layout; the sysadmin installs these into `/etc`
 Start order: the primary's agent first; because `auto.allow.hosts=false`, the sysadmin (root or the `efm` user) runs `efm allow-node <cluster> <address>`
 there for the other nodes, then the DBA starts them. The script prints the exact commands (firewall, pg_hba, allow-node).
 
+### PROD settings
+
+`efm-setup.sh` also writes the PROD settings below from `conf/site.env` (block "EFM PROD settings" in `site.env.example`). Nothing is asked.
+Run it on **every** node before restarting any agent: `encrypt.agent.messages` must be the same on all agents.
+
+| Always written | Value |
+|---|---|
+| `encrypt.agent.messages`, `auto.failover`, `notification.level` | `true`, `true`, `WARNING` (config: `EFM_ENCRYPT_AGENT_MESSAGES`, `EFM_AUTO_FAILOVER`, `EFM_NOTIFICATION_LEVEL`) |
+| `stop.isolated.primary`, `stop.failed.primary`, `primary.shutdown.as.failure` | `true`, `true`, `false` (pinned, not configurable) |
+| `promotable`, `minimum.standbys` (not on the witness) | `true`, `0` (`EFM_PROMOTABLE`, `EFM_MINIMUM_STANDBYS`) |
+| `check.vip.before.promotion` (with a VIP, not on the witness) | `true` |
+
+| Written only when set in the config | Config value |
+|---|---|
+| `jdbc.sslmode` (agent to database; the script warns while empty) | `EFM_JDBC_SSLMODE` |
+| `from.email`, `application.name`, `primary.health.check.port` | `EFM_FROM_EMAIL`, `EFM_APPLICATION_NAME`, `EFM_PRIMARY_HEALTH_CHECK_PORT` |
+| `script.fence`, `script.post.promotion`, `script.primary.isolated`, `script.db.failure` (not on the witness), `script.notification` | `EFM_SCRIPT_*` |
+| anything else | `EFM_EXTRA_PROPERTIES="key=value key=value"` (written last, so it wins) |
+
+`minimum.standbys`: keep `0` with 1 standby + witness (promoting the only standby leaves none, so `1` would block every failover);
+`0` or `1` with 2 standbys. A `script.fence` that exits non-zero blocks promotion: leave it empty until the script is tested
+on DEV, and check the argument list EFM passes in the EFM documentation. Bad values (not true/false, unknown SSL mode,
+relative hook path, a health port equal to the agent port) stop the script; a hook program that is not executable only warns.
+
 Two clusters on one node (e.g. EPAS 15 and 17 during an upgrade): use a second config file with its own
 `EFM_BIND_PORT`, `EFM_ADMIN_PORT`, `PRIMARY_PORT` and run with `--env that.env --cluster efm15`.

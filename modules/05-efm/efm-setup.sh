@@ -31,6 +31,10 @@ Password: set EFMPASS in the environment, or you are asked (blank = keep the ins
 Config (default conf/site.env): EFM_VERSION, EFM_CLUSTER_NAME, PRIMARY_HOST, STANDBY_HOST, WITNESS_HOST, PRIMARY_PORT,
 EFM_DB_USER, EFM_DB_NAME, EFM_BIND_PORT, EFM_ADMIN_PORT, EFM_PING_SERVER_IP, EFM_USER_EMAIL,
 SYSTEM_USER, SERVICE_NAME, SRC_BINARY_DIR, DATA_TOP, VIP_ADDRESS, VIP_INTERFACE, VIP_PREFIX.
+PROD settings (all optional, see the EFM block in conf/site.env.example): EFM_ENCRYPT_AGENT_MESSAGES, EFM_JDBC_SSLMODE,
+EFM_AUTO_FAILOVER, EFM_MINIMUM_STANDBYS, EFM_PROMOTABLE, EFM_NOTIFICATION_LEVEL, EFM_FROM_EMAIL, EFM_APPLICATION_NAME,
+EFM_PRIMARY_HEALTH_CHECK_PORT, EFM_SCRIPT_FENCE, EFM_SCRIPT_POST_PROMOTION, EFM_SCRIPT_PRIMARY_ISOLATED,
+EFM_SCRIPT_DB_FAILURE, EFM_SCRIPT_NOTIFICATION, EFM_EXTRA_PROPERTIES.
 USAGE
     exit 0
 }
@@ -116,6 +120,42 @@ ask PING_IP "Address every node can ping (blank = template default)" "${EFM_PING
 ask EMAIL   "Notification e-mail (blank = none)" "${EFM_USER_EMAIL:-}" optional
 VIP="${VIP_ADDRESS:-}"
 
+# --- PROD SETTINGS (from the config only; nothing is asked) ---
+P_ENCRYPT="${EFM_ENCRYPT_AGENT_MESSAGES:-true}"     # must be the same on every agent
+P_SSLMODE="${EFM_JDBC_SSLMODE:-}"                   # empty = template default (disable)
+P_AUTOFAIL="${EFM_AUTO_FAILOVER:-true}"
+P_MINSTBY="${EFM_MINIMUM_STANDBYS:-0}"
+P_PROMOTABLE="${EFM_PROMOTABLE:-true}"
+P_NOTIFY_LEVEL="${EFM_NOTIFICATION_LEVEL:-WARNING}"
+P_FROM="${EFM_FROM_EMAIL:-}"
+P_APPNAME="${EFM_APPLICATION_NAME:-}"
+P_HCPORT="${EFM_PRIMARY_HEALTH_CHECK_PORT:-}"
+P_FENCE="${EFM_SCRIPT_FENCE:-}"
+P_POSTPROMO="${EFM_SCRIPT_POST_PROMOTION:-}"
+P_ISOLATED="${EFM_SCRIPT_PRIMARY_ISOLATED:-}"
+P_DBFAIL="${EFM_SCRIPT_DB_FAILURE:-}"
+P_NOTIFYSCRIPT="${EFM_SCRIPT_NOTIFICATION:-}"
+P_EXTRA="${EFM_EXTRA_PROPERTIES:-}"
+is_bool() { [ "$2" = true ] || [ "$2" = false ] || die "$1 must be true or false (got '$2')."; }
+is_bool EFM_ENCRYPT_AGENT_MESSAGES "$P_ENCRYPT"; is_bool EFM_AUTO_FAILOVER "$P_AUTOFAIL"; is_bool EFM_PROMOTABLE "$P_PROMOTABLE"
+case "$P_SSLMODE" in ""|disable|require|verify-ca|verify-full) ;; *) die "EFM_JDBC_SSLMODE must be disable, require, verify-ca or verify-full (got '${P_SSLMODE}')." ;; esac
+case "$P_NOTIFY_LEVEL" in INFO|WARNING|SEVERE) ;; *) die "EFM_NOTIFICATION_LEVEL must be INFO, WARNING or SEVERE (got '${P_NOTIFY_LEVEL}')." ;; esac
+[[ "$P_MINSTBY" =~ ^[0-9]+$ ]] || die "EFM_MINIMUM_STANDBYS must be a number 0 or more (got '${P_MINSTBY}')."
+[ -z "$P_HCPORT" ] || { valid_port "$P_HCPORT" || die "EFM_PRIMARY_HEALTH_CHECK_PORT is not a port number."; }
+[ -z "$P_HCPORT" ] || { [ "$P_HCPORT" != "$BIND_PORT" ] && [ "$P_HCPORT" != "$ADMIN_PORT" ] || die "EFM_PRIMARY_HEALTH_CHECK_PORT clashes with the agent or admin port."; }
+# a hook is a command line whose program is an absolute path (EFM adds its own arguments after yours)
+check_hook() {
+    [ -n "$2" ] || return 0
+    local prog="${2%% *}"
+    [[ "$prog" == /* ]] || die "$1 must start with the absolute path of the program (got '$2')."
+    [ -x "$prog" ] || log_warn "$1: ${prog} is not executable on this node (yet). EFM cannot run it until it is."
+}
+check_hook EFM_SCRIPT_FENCE "$P_FENCE"; check_hook EFM_SCRIPT_POST_PROMOTION "$P_POSTPROMO"; check_hook EFM_SCRIPT_PRIMARY_ISOLATED "$P_ISOLATED"
+check_hook EFM_SCRIPT_DB_FAILURE "$P_DBFAIL"; check_hook EFM_SCRIPT_NOTIFICATION "$P_NOTIFYSCRIPT"
+for kv in $P_EXTRA; do
+    [[ "$kv" =~ ^[A-Za-z0-9_.]+=[^[:space:]]+$ ]] || die "EFM_EXTRA_PROPERTIES: '${kv}' is not key=value (no spaces inside a value)."
+done
+
 # --- STAGING FOLDER ---
 if [ -z "$OUT_DIR" ]; then
     LOGD="$(log_dir)"
@@ -125,8 +165,11 @@ fi
 
 NODE_COUNT=2; [ -n "$W_HOST" ] && NODE_COUNT=3
 show_config CLUSTER ROLE EFM_VERSION PROPERTIES NODES UNIT OUT_DIR BIND_HOST BIND_PORT ADMIN_PORT P_HOST S_HOST W_HOST \
-            DB_PORT DB_USER DB_NAME DB_OWNER DB_SERVICE DB_BIN DB_DATA PING_IP VIP
+            DB_PORT DB_USER DB_NAME DB_OWNER DB_SERVICE DB_BIN DB_DATA PING_IP VIP \
+            P_ENCRYPT P_SSLMODE P_AUTOFAIL P_MINSTBY P_PROMOTABLE P_NOTIFY_LEVEL P_FENCE P_POSTPROMO P_ISOLATED P_EXTRA
 [ "$NODE_COUNT" -ge 3 ] || log_warn "Only 2 nodes: EFM needs a third agent (witness or second standby) to fail over automatically."
+[ -n "$P_SSLMODE" ] || log_warn "EFM_JDBC_SSLMODE is empty: the agents talk to the database without SSL (template default 'disable'). Set require or verify-full for PROD."
+[ "$P_AUTOFAIL" = true ] || log_warn "EFM_AUTO_FAILOVER=false: EFM only notifies, it will not promote a standby by itself."
 confirm_or_exit "prepare the EFM ${EFM_VERSION} files for agent '${CLUSTER}' as ${ROLE} on this node (nothing is installed)"
 
 # --- THE PACKAGE MUST BE THERE (the sysadmin installs it) ---
@@ -190,6 +233,30 @@ if [ -n "$VIP" ]; then
     set_property virtual.ip.interface "${VIP_INTERFACE:-eth0}"  "$S_PROPS"
     set_property virtual.ip.prefix    "${VIP_PREFIX:-24}"       "$S_PROPS"
 fi
+# cluster-wide settings (every agent, witness too: encrypt.agent.messages must match everywhere)
+set_property encrypt.agent.messages "$P_ENCRYPT"      "$S_PROPS"
+set_property auto.failover          "$P_AUTOFAIL"     "$S_PROPS"
+set_property notification.level     "$P_NOTIFY_LEVEL" "$S_PROPS"
+# pinned on purpose: a changed package template must not silently weaken the split-brain protection
+set_property stop.isolated.primary       true  "$S_PROPS"
+set_property stop.failed.primary         true  "$S_PROPS"
+set_property primary.shutdown.as.failure false "$S_PROPS"
+[ -z "$P_SSLMODE" ]       || set_property jdbc.sslmode             "$P_SSLMODE"     "$S_PROPS"
+[ -z "$P_FROM" ]          || set_property from.email              "$P_FROM"        "$S_PROPS"
+[ -z "$P_HCPORT" ]        || set_property primary.health.check.port "$P_HCPORT"    "$S_PROPS"
+[ -z "$P_NOTIFYSCRIPT" ]  || set_property script.notification     "$P_NOTIFYSCRIPT" "$S_PROPS"
+if [ "$IS_WITNESS" = false ]; then
+    # only a node with a database can be promoted, fence or run the failure hooks
+    set_property promotable        "$P_PROMOTABLE" "$S_PROPS"
+    set_property minimum.standbys  "$P_MINSTBY"    "$S_PROPS"
+    [ -z "$VIP" ]         || set_property check.vip.before.promotion true "$S_PROPS"
+    [ -z "$P_APPNAME" ]   || set_property application.name           "$P_APPNAME"   "$S_PROPS"
+    [ -z "$P_FENCE" ]     || set_property script.fence               "$P_FENCE"     "$S_PROPS"
+    [ -z "$P_POSTPROMO" ] || set_property script.post.promotion      "$P_POSTPROMO" "$S_PROPS"
+    [ -z "$P_ISOLATED" ]  || set_property script.primary.isolated    "$P_ISOLATED"  "$S_PROPS"
+    [ -z "$P_DBFAIL" ]    || set_property script.db.failure          "$P_DBFAIL"    "$S_PROPS"
+fi
+for kv in $P_EXTRA; do set_property "${kv%%=*}" "${kv#*=}" "$S_PROPS"; done    # last: the extras win
 if [ -n "$ENC_PW" ]; then
     set_property db.password.encrypted "$ENC_PW" "$S_PROPS"
 elif [ -n "$OLD_PW" ]; then
